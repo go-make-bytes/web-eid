@@ -251,7 +251,7 @@ Standard platform env (`SERVER_URLS`, `SERVICE_NAME`, `ENVIRONMENT`, `LOG_*`, `M
 | `ACCESS_AUDIT_AUDIENCE` | `svc:access-audit` | Target audience for the access-audit service token |
 | `ACCESS_AUDIT_SCOPE` | `access-audit:write` | Scope for the access-audit service token |
 | `ACCESS_AUDIT_OUTBOX_DIR` | — | Optional on-disk outbox directory for durable audit buffering |
-| `AUDIT_SUBJECT_PSEUDONYM_KEY` | — (required when access-audit on) | HMAC key that pseudonymises the eID national id in access records and security events (remote-secret / `*_FILE` aware). Unset, security events name no card holder |
+| `AUDIT_SUBJECT_PSEUDONYM_KEY` | — (required when access-audit on) | HMAC key that pseudonymises the eID national id, in its canonical spelling, in access records and security events; the same key in every service of the deployment that names people (remote-secret / `*_FILE` aware). Unset, security events name no card holder |
 
 **Engine (`go-web-eid`, `WEBEID_*`):**
 

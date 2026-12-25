@@ -24,10 +24,12 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"strings"
 
 	"azugo.io/azugo"
 	"go.uber.org/zap"
 
+	"github.com/gmb-lib/go-authbyte/identitycode"
 	"github.com/gmb-lib/go-gdpr-audit/gdpr"
 	"github.com/gmb-lib/go-platform-kit/broker"
 	"github.com/gmb-lib/go-sec-events/secevents"
@@ -66,16 +68,27 @@ func NewPseudonymizer(key []byte) (*Pseudonymizer, error) {
 	return &Pseudonymizer{key: k}, nil
 }
 
-// Ref returns the pseudonymous data-subject reference for an eID national id
-// (e.g. "PNOLV-XXXXXX-XXXXX"), or "" when id is empty. It is the hex HMAC-SHA256
-// of the id — stable per deployment, never reversible to the id.
-func (p *Pseudonymizer) Ref(id string) string {
-	if p == nil || id == "" {
+// Ref returns the pseudonymous data-subject reference for an identity code, or ""
+// when there is no code or no Pseudonymizer. It is the hex HMAC-SHA256 of the code
+// in its canonical spelling ("PNOLV-XXXXXX-XXXXX" on a card is hashed without the
+// second hyphen), so every service that shares the key names one person alike. A
+// code with no canonical spelling is hashed trimmed and upper-cased. Stable per
+// deployment, never reversible to the code.
+func (p *Pseudonymizer) Ref(code string) string {
+	if p == nil {
+		return ""
+	}
+
+	spelled, err := identitycode.Canonical(code, "")
+	if err != nil {
+		spelled = strings.ToUpper(strings.TrimSpace(code))
+	}
+	if spelled == "" {
 		return ""
 	}
 
 	mac := hmac.New(sha256.New, p.key)
-	_, _ = mac.Write([]byte(id))
+	_, _ = mac.Write([]byte(spelled))
 
 	return "psn:" + hex.EncodeToString(mac.Sum(nil))
 }
