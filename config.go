@@ -70,8 +70,9 @@ type Configuration struct {
 	// a fallback so existing AUDIT_ISSUER_URL deployments don't break.
 	AuditIssuerURL string `mapstructure:"audit_issuer_url" validate:"omitempty,url"`
 	// PseudonymKey is the HMAC key used to pseudonymize the eID national id into
-	// the GDPR-audit data-subject reference (so the raw id is never logged).
-	// Required when AccessAuditURL is set.
+	// the data-subject reference of access records and security events (so the
+	// raw id is never logged). Required when AccessAuditURL is set; without it
+	// security events name no card holder.
 	PseudonymKey string `mapstructure:"audit_subject_pseudonym_key"`
 }
 
@@ -186,7 +187,6 @@ func (c *Configuration) GDPRConfig() gdpr.Configuration {
 		Scope:            c.AccessAuditScope,
 		Timeout:          gdpr.DefaultTimeout,
 		OutboxCapacity:   gdpr.DefaultOutboxCapacity,
-		MaxRetries:       gdpr.DefaultMaxRetries,
 		RetryBackoff:     gdpr.DefaultRetryBackoff,
 		BreakerThreshold: gdpr.DefaultBreakerThreshold,
 		BreakerCooldown:  gdpr.DefaultBreakerCooldown,

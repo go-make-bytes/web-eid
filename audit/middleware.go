@@ -8,6 +8,7 @@ import (
 
 	"azugo.io/azugo"
 
+	webeidazugo "github.com/gmb-lib/go-web-eid/azugo"
 	"github.com/gmb-lib/go-web-eid/certificate"
 )
 
@@ -45,12 +46,15 @@ func (r *Recorder) Middleware() azugo.RequestHandlerFunc {
 
 			switch kind {
 			case pathLogin, pathValidate:
-				r.AuthValidated(ctx, caller, success, status)
+				var subject string
 				if success {
-					// The login handler set the validated eID subject as the user.
-					if subj := authorizedID(ctx); subj != "" && subj != caller {
-						r.IdentityValidated(ctx, caller, subj)
+					if s, ok := webeidazugo.SubjectFromContext(ctx); ok {
+						subject = s.IDCode
 					}
+				}
+				r.AuthValidated(ctx, caller, subject, success, status)
+				if subject != "" {
+					r.IdentityValidated(ctx, caller, subject)
 				}
 			case pathSignCert:
 				r.SigningCertificate(ctx, caller, success, status)

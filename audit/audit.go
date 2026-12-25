@@ -4,7 +4,9 @@
 // - NIS2-audit (NIS2 security telemetry) via go-sec-events → SIEM: auth-token
 // validation and signing-certificate / finalize outcomes (success/failure),
 // metadata only (the authenticated caller as actor, the endpoint, a coarse
-// outcome category — never the eID holder's PII).
+// outcome category). A successful validation names the eID holder by the
+// pseudonym below when a key is set, and not at all otherwise — never by the
+// national ID or a name.
 // - GDPR-audit (GDPR personal-data access) via go-gdpr-audit → access-audit: the
 // engine processes a person's eID certificate(s) — full name, national ID,
 // certificate details — on both login and signing, so each successful
@@ -22,10 +24,12 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"strings"
 
 	"azugo.io/azugo"
 	"go.uber.org/zap"
 
+	"github.com/gmb-lib/go-authbyte/identitycode"
 	"github.com/gmb-lib/go-gdpr-audit/gdpr"
 	"github.com/gmb-lib/go-platform-kit/broker"
 	"github.com/gmb-lib/go-sec-events/secevents"
@@ -64,16 +68,27 @@ func NewPseudonymizer(key []byte) (*Pseudonymizer, error) {
 	return &Pseudonymizer{key: k}, nil
 }
 
-// Ref returns the pseudonymous data-subject reference for an eID national id
-// (e.g. "PNOLV-XXXXXX-XXXXX"), or "" when id is empty. It is the hex HMAC-SHA256
-// of the id — stable per deployment, never reversible to the id.
-func (p *Pseudonymizer) Ref(id string) string {
-	if p == nil || id == "" {
+// Ref returns the pseudonymous data-subject reference for an identity code, or ""
+// when there is no code or no Pseudonymizer. It is the hex HMAC-SHA256 of the code
+// in its canonical spelling ("PNOLV-XXXXXX-XXXXX" on a card is hashed without the
+// second hyphen), so every service that shares the key names one person alike. A
+// code with no canonical spelling is hashed trimmed and upper-cased. Stable per
+// deployment, never reversible to the code.
+func (p *Pseudonymizer) Ref(code string) string {
+	if p == nil {
+		return ""
+	}
+
+	spelled, err := identitycode.Canonical(code, "")
+	if err != nil {
+		spelled = strings.ToUpper(strings.TrimSpace(code))
+	}
+	if spelled == "" {
 		return ""
 	}
 
 	mac := hmac.New(sha256.New, p.key)
-	_, _ = mac.Write([]byte(id))
+	_, _ = mac.Write([]byte(spelled))
 
 	return "psn:" + hex.EncodeToString(mac.Sum(nil))
 }
@@ -100,16 +115,24 @@ func New(sec *secevents.Emitter, gdprClient *gdpr.Client, psn *Pseudonymizer, lo
 // ---- NIS2-audit — security telemetry (go-sec-events → SIEM) -------------------
 
 // AuthValidated records the outcome of an eID auth-token validation
-// (/auth/login). caller is the authenticated service that invoked the engine.
-func (r *Recorder) AuthValidated(ctx *azugo.Context, caller string, success bool, status int) {
-	r.emit(ctx, secevents.EventAuthentication, caller, success, status, map[string]any{
+// (/auth/login). caller is the authenticated service that invoked the engine;
+// subjectID is the validated holder's raw national id ("" when none), which is
+// pseudonymized here and left out when no key is set.
+func (r *Recorder) AuthValidated(ctx *azugo.Context, caller, subjectID string, success bool, status int) {
+	var subjects []string
+	if r != nil {
+		if ref := r.psn.Ref(subjectID); ref != "" {
+			subjects = []string{ref}
+		}
+	}
+	r.emit(ctx, secevents.EventAuthentication, caller, subjects, success, status, map[string]any{
 		secevents.AttrMethod: "web-eid",
 	})
 }
 
 // SigningCertificate records the outcome of /sign/certificate validation.
 func (r *Recorder) SigningCertificate(ctx *azugo.Context, caller string, success bool, status int) {
-	r.emit(ctx, eventSigningCertificate, caller, success, status, nil)
+	r.emit(ctx, eventSigningCertificate, caller, nil, success, status, nil)
 }
 
 // Finalize records the outcome of /sign/finalize. identityBound reports the
@@ -119,10 +142,10 @@ func (r *Recorder) Finalize(ctx *azugo.Context, caller string, success bool, sta
 	if success {
 		attrs["identity_bound"] = identityBound
 	}
-	r.emit(ctx, eventFinalize, caller, success, status, attrs)
+	r.emit(ctx, eventFinalize, caller, nil, success, status, attrs)
 }
 
-func (r *Recorder) emit(ctx *azugo.Context, eventType, caller string, success bool, status int, attrs map[string]any) {
+func (r *Recorder) emit(ctx *azugo.Context, eventType, caller string, subjects []string, success bool, status int, attrs map[string]any) {
 	if r == nil || r.sec == nil {
 		return
 	}
@@ -134,11 +157,12 @@ func (r *Recorder) emit(ctx *azugo.Context, eventType, caller string, success bo
 	attrs["status"] = status
 
 	ev := &broker.Envelope{
-		EventType:  eventType,
-		Categories: []broker.Category{broker.CategorySecurity},
-		Actor:      &broker.Actor{ID: caller, Type: "service"},
-		Outcome:    out,
-		Attributes: attrs,
+		EventType:    eventType,
+		Categories:   []broker.Category{broker.CategorySecurity},
+		Actor:        &broker.Actor{ID: caller, Type: "service"},
+		DataSubjects: subjects,
+		Outcome:      out,
+		Attributes:   attrs,
 	}
 	if err := r.sec.Emit(ctx, ev); err != nil {
 		r.log.Error("security event emission failed", zap.String("event_type", eventType), zap.Error(err))

@@ -34,6 +34,17 @@ func (s *stubDoer) DoService(_ context.Context, _, _, _, _ string, reqHeader htt
 	return s.resp, s.err
 }
 
+// bundle1 is a bundle as the upstream serves one: certificates in PEM, with
+// free text ahead of them so it is told apart from any other bundle.
+var bundle1 = func() string {
+	ca, err := os.ReadFile(filepath.Join("..", "testdata", "ca.pem"))
+	if err != nil {
+		panic(err)
+	}
+
+	return "BUNDLE-1\n" + string(ca)
+}()
+
 func resp(status int, etag, body string) *authclient.BackgroundResponse {
 	h := http.Header{}
 	if etag != "" {
@@ -61,14 +72,14 @@ func TestSyncWrites200AndLeavesManualPEMs(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	s := newSyncer(&stubDoer{resp: resp(http.StatusOK, `"v1"`, "BUNDLE-1")}, dir)
+	s := newSyncer(&stubDoer{resp: resp(http.StatusOK, `"v1"`, bundle1)}, dir)
 	if err := s.Sync(context.Background()); err != nil {
 		t.Fatalf("sync: %v", err)
 	}
 
 	got, err := os.ReadFile(managed(dir))
-	if err != nil || string(got) != "BUNDLE-1" {
-		t.Fatalf("managed file = %q (err %v), want BUNDLE-1", got, err)
+	if err != nil || string(got) != bundle1 {
+		t.Fatalf("managed file = %q (err %v), want the fetched bundle", got, err)
 	}
 	if m, _ := os.ReadFile(manual); string(m) != "MANUAL-PEM" {
 		t.Errorf("operator PEM was clobbered: %q", m)
@@ -77,7 +88,7 @@ func TestSyncWrites200AndLeavesManualPEMs(t *testing.T) {
 
 func TestSync304IsNoOpAndSendsETag(t *testing.T) {
 	dir := t.TempDir()
-	stub := &stubDoer{resp: resp(http.StatusOK, `"v1"`, "BUNDLE-1")}
+	stub := &stubDoer{resp: resp(http.StatusOK, `"v1"`, bundle1)}
 	s := newSyncer(stub, dir)
 	if err := s.Sync(context.Background()); err != nil {
 		t.Fatal(err)
@@ -90,7 +101,7 @@ func TestSync304IsNoOpAndSendsETag(t *testing.T) {
 		t.Fatalf("304 sync returned error: %v", err)
 	}
 
-	if got, _ := os.ReadFile(managed(dir)); string(got) != "BUNDLE-1" {
+	if got, _ := os.ReadFile(managed(dir)); string(got) != bundle1 {
 		t.Errorf("managed file changed on 304: %q", got)
 	}
 	if len(stub.calls) != 2 {
@@ -144,7 +155,7 @@ func TestSyncRejectsEmptyBody(t *testing.T) {
 
 func TestStatusTracksSyncOutcomes(t *testing.T) {
 	dir := t.TempDir()
-	stub := &stubDoer{resp: resp(http.StatusOK, `"snap-1"`, "BUNDLE-1")}
+	stub := &stubDoer{resp: resp(http.StatusOK, `"snap-1"`, bundle1)}
 	s := newSyncer(stub, dir)
 
 	if st := s.Status(); st.UpstreamSnapshotID != "" || !st.FetchedAt.IsZero() {
@@ -179,7 +190,7 @@ func TestStatusTracksSyncOutcomes(t *testing.T) {
 
 func TestSyncCallsOnChangeOnFreshBundleNotOn304(t *testing.T) {
 	dir := t.TempDir()
-	stub := &stubDoer{resp: resp(http.StatusOK, `"v1"`, "BUNDLE-1")}
+	stub := &stubDoer{resp: resp(http.StatusOK, `"v1"`, bundle1)}
 	calls := 0
 	s := New(stub, Options{AnchorsURL: "https://trust-anchor/v1/anchors", DestDir: dir,
 		OnChange: func() error { calls++; return nil }})
@@ -206,7 +217,7 @@ func TestSyncCallsOnChangeOnFreshBundleNotOn304(t *testing.T) {
 
 func TestSyncOnChangeFailureKeepsETagSoNextTickRetries(t *testing.T) {
 	dir := t.TempDir()
-	stub := &stubDoer{resp: resp(http.StatusOK, `"v1"`, "BUNDLE-1")}
+	stub := &stubDoer{resp: resp(http.StatusOK, `"v1"`, bundle1)}
 	fail := true
 	s := New(stub, Options{AnchorsURL: "https://trust-anchor/v1/anchors", DestDir: dir,
 		OnChange: func() error {
@@ -258,7 +269,7 @@ func TestStatusCountsConsecutiveFailuresAndResets(t *testing.T) {
 	}
 
 	stub.err = nil
-	stub.resp = resp(http.StatusOK, `"v1"`, "BUNDLE-1")
+	stub.resp = resp(http.StatusOK, `"v1"`, bundle1)
 	if err := s.Sync(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -316,5 +327,34 @@ func TestInventoryNamesLocalCertsAndCountsManaged(t *testing.T) {
 	errsField := fmt.Sprintf("%v", m["errors"])
 	if !strings.Contains(errsField, "99-broken.crt") {
 		t.Fatalf("broken file not named: %s", errsField)
+	}
+}
+
+// A 200 the engine could not load must not replace the bundle on disk: the next
+// start would read it in place of the certificates that work.
+func TestSyncKeepsBundleWhenBodyHoldsNoCertificate(t *testing.T) {
+	broken := "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n"
+	for name, body := range map[string]string{
+		"not PEM": "<html>maintenance</html>", "broken certificate": bundle1 + broken,
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			stub := &stubDoer{resp: resp(http.StatusOK, `"v1"`, bundle1)}
+			s := newSyncer(stub, dir)
+			if err := s.Sync(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+
+			stub.resp = resp(http.StatusOK, `"v2"`, body)
+			if err := s.Sync(context.Background()); err == nil {
+				t.Error("expected an error for an unusable bundle")
+			}
+			if got, _ := os.ReadFile(managed(dir)); string(got) != bundle1 {
+				t.Errorf("managed file replaced: %q", got)
+			}
+			if id := s.Status().UpstreamSnapshotID; id != "v1" {
+				t.Errorf("snapshot id = %q, want v1", id)
+			}
+		})
 	}
 }

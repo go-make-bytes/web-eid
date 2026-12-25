@@ -116,12 +116,16 @@ func (a *App) init() error {
 		psn *audit.Pseudonymizer
 		gc  *gdpr.Client
 	)
-	if cfg.AccessAuditEnabled() {
+	// The key names the card holder in security events too, so it is used
+	// whether or not access-audit is configured; without it they name nobody.
+	if cfg.AccessAuditEnabled() || cfg.PseudonymKey != "" {
 		psn, err = audit.NewPseudonymizer(cfg.PseudonymKeyBytes())
 		if err != nil {
 			return fmt.Errorf("web-eid: audit pseudonym key (set AUDIT_SUBJECT_PSEUDONYM_KEY when ACCESS_AUDIT_URL is set): %w", err)
 		}
+	}
 
+	if cfg.AccessAuditEnabled() {
 		oc, err := authclient.New(cfg.ServiceAuthClientConfig())
 		if err != nil {
 			return fmt.Errorf("web-eid: audit auth client: %w", err)

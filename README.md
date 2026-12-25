@@ -51,7 +51,7 @@ Health probes are public; **every engine endpoint sits behind the inbound `go-au
 | Method + path | Purpose | Notes |
 |---|---|---|
 | `GET /healthz` | Liveness | Public; 200 whenever the process is up. Also the container health-check target (`/server health`) |
-| `GET /readyz` | Readiness | Public; 503 until the engine (trust material, validator, signer) built successfully at startup |
+| `GET /readyz` | Readiness | Public; 503 until the engine (trust material, validator, signer) built successfully at startup. While it trusts no certificate yet (trust-sync on, no sync succeeded) it still answers 200, with the body `ready: trust bundle is empty, every card is refused` |
 | `GET /auth/challenge` | Issue a challenge nonce | Establishes a `Secure` `HttpOnly` `SameSite=Strict` pre-auth cookie; the nonce is bound to that browser session |
 | `POST /auth/login` | Validate the authentication token (cookie-session nonce) | Consumes the stored nonce **once** (get-and-remove), validates the token, returns the validated subject (or a signed assertion when an issuer is configured) |
 | `POST /auth/validate` | **Stateless** authentication-token validation | Nonce is supplied in the request body by the caller (no cookie session) — the server-to-server shape the Auth Service uses; multi-instance-safe |
@@ -66,7 +66,7 @@ The `/auth/challenge` and `/auth/login` pair is the cookie-session flow; `/auth/
 
 ## Architecture
 
-One application object (`App` in [`app.go`](app.go)) wires every dependency at startup via `New()` and **fails closed** on any misconfiguration — unreadable trust material, an invalid engine config, or (when access-audit is enabled) a missing pseudonym key all stop the process from starting. One deliberate exception: with trust-sync configured, an **empty or missing** trust directory is a valid starting state (a first boot on a fresh volume) — the engine starts with an empty trusted set (every validation is refused), and the first successful sync fills and applies it; without trust-sync the default stays fail-at-start so a misconfigured path is caught at boot. All cross-cutting concerns — structured logging, correlation, tracing, metrics — are installed once by `go-platform-kit`'s `platform.Setup`; the service never wires telemetry itself.
+One application object (`App` in [`app.go`](app.go)) wires every dependency at startup via `New()` and **fails closed** on any misconfiguration — unreadable trust material, an invalid engine config, or (when access-audit is enabled) a missing pseudonym key all stop the process from starting. One deliberate exception: with trust-sync configured, an **empty or missing** trust directory is a valid starting state (a first boot on a fresh volume) — the engine starts with an empty trusted set (every validation is refused), and the first successful sync fills and applies it (retried until it succeeds, after 1 s and doubling to 1 min); without trust-sync the default stays fail-at-start so a misconfigured path is caught at boot. All cross-cutting concerns — structured logging, correlation, tracing, metrics — are installed once by `go-platform-kit`'s `platform.Setup`; the service never wires telemetry itself.
 
 ```mermaid
 flowchart TB
@@ -204,7 +204,7 @@ OCSP checking is defence-hardened: revocation freshness is bounded (`thisUpdate`
 
 Two independent audit streams, produced by an engine-layer middleware that wraps the library handlers:
 
-- **Security telemetry** (`go-sec-events`, always on) — one metadata-only event per validation / signing outcome: the authenticated caller as actor, the endpoint, a coarse success/failure outcome and status. Never the eID holder's personal data.
+- **Security telemetry** (`go-sec-events`, always on) — one metadata-only event per validation / signing outcome: the authenticated caller as actor, the endpoint, a coarse success/failure outcome and status. The one reference to the eID holder is on a successful validation: their pseudonym, when `AUDIT_SUBJECT_PSEUDONYM_KEY` is set. Never the national id or a name, here or in any other log line.
 - **Personal-data-access records** (`go-gdpr-audit`, opt-in via `ACCESS_AUDIT_URL`) — the engine processes a person's eID certificate on login and signing, so each successful operation is a personal-data access. The data-subject reference is a **pseudonym** (HMAC-SHA256 of the national identifier); the raw national id, names and certificate details are never written to the access log. Delivery is DPoP-authenticated, resilient (retries, circuit breaker, optional file outbox drained on shutdown), and **fail-open** — audit pressure never blocks a validation or a signature.
 
 When access-audit is not configured, the security-telemetry stream still emits.
@@ -241,7 +241,7 @@ Standard platform env (`SERVER_URLS`, `SERVICE_NAME`, `ENVIRONMENT`, `LOG_*`, `M
 | `WEBEID_TRUST_ANCHOR_URL` | — (empty ⇒ off) | Full trust-anchor anchors endpoint (PEM); empty disables the sync (engine then serves only operator PEMs) |
 | `WEBEID_TRUST_ANCHOR_AUDIENCE` | `svc:trust-anchor` | Target audience for the trust-sync service token |
 | `WEBEID_TRUST_ANCHOR_SCOPE` | `trust:read` | Scope for the trust-sync service token |
-| `WEBEID_TRUST_SYNC_INTERVAL` | `1h` | Sync period (an initial sync runs at startup) |
+| `WEBEID_TRUST_SYNC_INTERVAL` | `1h` | Sync period. An initial sync runs at startup; until one has succeeded it is retried after 1 s, doubling to 1 min (never longer than this period) |
 
 **Access audit (opt-in — empty `ACCESS_AUDIT_URL` disables GDPR-audit):**
 
@@ -251,7 +251,7 @@ Standard platform env (`SERVER_URLS`, `SERVICE_NAME`, `ENVIRONMENT`, `LOG_*`, `M
 | `ACCESS_AUDIT_AUDIENCE` | `svc:access-audit` | Target audience for the access-audit service token |
 | `ACCESS_AUDIT_SCOPE` | `access-audit:write` | Scope for the access-audit service token |
 | `ACCESS_AUDIT_OUTBOX_DIR` | — | Optional on-disk outbox directory for durable audit buffering |
-| `AUDIT_SUBJECT_PSEUDONYM_KEY` | — (required when access-audit on) | HMAC key that pseudonymises the eID national id in access records (remote-secret / `*_FILE` aware) |
+| `AUDIT_SUBJECT_PSEUDONYM_KEY` | — (required when access-audit on) | HMAC key that pseudonymises the eID national id, in its canonical spelling, in access records and security events; the same key in every service of the deployment that names people (remote-secret / `*_FILE` aware). Unset, security events name no card holder |
 
 **Engine (`go-web-eid`, `WEBEID_*`):**
 
@@ -353,7 +353,7 @@ The image runs `/server web`; its health check runs `/server health`, which prob
 - **OCSP freshness and fail-closed revocation** — responses are signature-verified and bounded by clock-skew / max-age; a revoked certificate fails; an OCSP nonce is sent and matched where supported; an SSRF allowlist can pin responders.
 - **QSCD/QES acceptance gate + anti-masquerade denylist** — signing certificates must assert an accepted policy OID; disallowed policy arcs are rejected.
 - **Fail-closed startup** — bad trust material, an invalid engine config, or (with access-audit on) a missing pseudonym key stop the process from starting.
-- **No personal data persisted or logged raw** — the eID national id is pseudonymised (HMAC-SHA256) before any access record; security telemetry is metadata-only.
+- **No personal data persisted or logged raw** — the eID national id is pseudonymised (HMAC-SHA256) before any access record or log line; security telemetry is metadata plus, on a successful validation, that pseudonym.
 
 ---
 
