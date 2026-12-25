@@ -3,6 +3,29 @@
 Notable changes to this service, newest first, per release. This file is written for whoever
 runs the service or integrates against it.
 
+## v0.4.0
+
+### Changed
+
+- **go-gdpr-audit v1.5.0.** A record of access to personal data is no longer given up while the access audit is away: it
+  is sent again after a wait that grows to 5 minutes, without a maximum. One that the access audit refuses as invalid is
+  set aside and logged once.
+- **go-platform-kit v1.17.0.** In a logged address the values of `state`, `code`, `nonce`, `ticket`, tokens and other
+  sign-in parameters read `[REDACTED]`; their names stay.
+- **The first trust sync is retried until it succeeds**, after 1 s and doubling to 1 min (never longer than
+  `WEBEID_TRUST_SYNC_INTERVAL`); then the interval applies as before. A trust service that is still starting no longer
+  leaves the engine refusing every card for a whole interval. One warning is logged when it starts failing and one line
+  when it has succeeded.
+- **`GET /readyz` says when nothing is trusted yet:** still `200`, with the body
+  `ready: trust bundle is empty, every card is refused` instead of `ready`.
+- **A synced bundle without a readable certificate no longer replaces the one on disk;** the sync counts as failed.
+- **The card holder's identity code is no longer written to the logs.** It was the `user.id` of the security event and
+  of every other log line of a successful `/auth/login` or `/auth/validate`; `user.id` is now the calling service.
+- **The security event of a successful validation names the holder by a pseudonym** (`data_subjects`, the same keyed
+  reference the access records use) when `AUDIT_SUBJECT_PSEUDONYM_KEY` is set, and nobody otherwise. The key is now
+  read without `ACCESS_AUDIT_URL` too.
+- **go-web-eid v0.19.0** (was v0.18.0).
+
 ## v0.3.0
 
 ### Changed

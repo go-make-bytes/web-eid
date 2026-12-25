@@ -9,6 +9,7 @@
 package trustsync
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"net/http"
@@ -23,6 +24,7 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/gmb-lib/go-authbyte/authclient"
+	"github.com/gmb-lib/go-web-eid/certificate"
 )
 
 // defaultManagedName is the filename the sync owns inside the trust directory.
@@ -110,8 +112,8 @@ func New(auth doer, opt Options) *Syncer {
 	return &Syncer{auth: auth, opt: opt}
 }
 
-// Sync fetches /v1/anchors with the last ETag. On 304 it is a no-op; on 200 it
-// atomically rewrites the managed PEM file, hands it to OnChange (when wired)
+// Sync fetches /v1/anchors with the last ETag. On 304 it is a no-op; on 200 with
+// a readable certificate bundle it atomically rewrites the managed PEM file, hands it to OnChange (when wired)
 // and records the new ETag. Errors are returned for the caller to log — the
 // existing managed/manual files are never removed on failure.
 func (s *Syncer) Sync(ctx context.Context) error {
@@ -149,6 +151,12 @@ func (s *Syncer) sync(ctx context.Context) error {
 	case http.StatusOK:
 		if len(resp.Body) == 0 {
 			return fmt.Errorf("trustsync: empty anchors bundle")
+		}
+		// Read it the way the engine will before it replaces the bundle on
+		// disk: a body without a readable certificate would cost the next
+		// start the set that works today.
+		if _, err := certificate.LoadCertificatesFromPEM(bytes.NewReader(resp.Body)); err != nil {
+			return fmt.Errorf("trustsync: unusable anchors bundle: %w", err)
 		}
 		if err := s.writeManaged(resp.Body); err != nil {
 			return err
@@ -216,25 +224,35 @@ func (s *Syncer) writeManaged(pem []byte) error {
 	return nil
 }
 
-// task adapts a Syncer to core.Tasker: an initial sync at startup, then on a
-// ticker. Sync failures are logged, never fatal — go-web-eid keeps serving the
-// existing trust directory (fail-safe).
+// task adapts a Syncer to core.Tasker: an initial sync at startup, retried with
+// a growing wait until it succeeds, then on a ticker. Sync failures are logged,
+// never fatal — go-web-eid keeps serving the existing trust directory
+// (fail-safe).
 type task struct {
 	app      *azugo.App
 	syncer   *Syncer
 	interval time.Duration
-	ticker   *time.Ticker
 	stop     chan struct{}
+	// after is time.After; tests replace it to see the waits.
+	after func(time.Duration) <-chan time.Time
 }
 
+// Waits between attempts while no sync has succeeded yet: the first, doubling
+// up to the longest. Neither exceeds the configured interval.
+const (
+	firstRetryWait   = time.Second
+	longestRetryWait = time.Minute
+)
+
 // NewTask wraps a Syncer as a background task that syncs at startup and every
-// interval (default 1h when interval <= 0).
+// interval (default 1h when interval <= 0). Until the first sync has succeeded
+// it tries again after 1s, doubling up to 1min.
 func NewTask(app *azugo.App, syncer *Syncer, interval time.Duration) core.Tasker {
 	if interval <= 0 {
 		interval = time.Hour
 	}
 
-	return &task{app: app, syncer: syncer, interval: interval}
+	return &task{app: app, syncer: syncer, interval: interval, after: time.After}
 }
 
 func (t *task) Name() string { return "trust-sync" }
@@ -246,33 +264,64 @@ func (t *task) Start(ctx context.Context) error {
 	// inventory — the difference between the two lines is what the first
 	// sync delivered.
 	LogInventory(t.app.Log(), t.syncer.opt.DestDir, t.syncer.opt.ManagedName)
-	if err := t.syncer.Sync(ctx); err != nil {
-		t.app.Log().Warn("initial trust sync failed; serving existing trust dir", zap.Error(err))
+	err := t.syncer.Sync(ctx)
+	if err != nil {
+		t.app.Log().Warn("initial trust sync failed; serving existing trust dir and retrying until it succeeds", zap.Error(err))
 	}
 
-	t.ticker = time.NewTicker(t.interval)
 	t.stop = make(chan struct{})
-
-	go func() {
-		for {
-			select {
-			case <-t.stop:
-				return
-			case <-t.ticker.C:
-				if err := t.syncer.Sync(ctx); err != nil {
-					t.app.Log().Warn("trust sync failed", zap.Error(err))
-				}
-			}
-		}
-	}()
+	go t.run(ctx, t.stop, err != nil)
 
 	return nil
 }
 
+// run drives every sync after the first from one goroutine.
+func (t *task) run(ctx context.Context, stop <-chan struct{}, retry bool) {
+	if retry && !t.retryUntilSynced(ctx, stop) {
+		return
+	}
+
+	ticker := time.NewTicker(t.interval)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-stop:
+			return
+		case <-ticker.C:
+			if err := t.syncer.Sync(ctx); err != nil {
+				t.app.Log().Warn("trust sync failed", zap.Error(err))
+			}
+		}
+	}
+}
+
+// retryUntilSynced reports false when the task was stopped first.
+func (t *task) retryUntilSynced(ctx context.Context, stop <-chan struct{}) bool {
+	longest := min(longestRetryWait, t.interval)
+	wait := min(firstRetryWait, longest)
+
+	for {
+		select {
+		case <-stop:
+			return false
+		case <-t.after(wait):
+		}
+
+		err := t.syncer.Sync(ctx)
+		if err == nil {
+			t.app.Log().Info("initial trust sync succeeded after retrying")
+
+			return true
+		}
+		t.app.Log().Debug("trust sync retry failed", zap.Error(err))
+		wait = min(2*wait, longest)
+	}
+}
+
 func (t *task) Stop() {
-	if t.ticker != nil {
-		t.ticker.Stop()
+	if t.stop != nil {
 		close(t.stop)
-		t.ticker = nil
+		t.stop = nil
 	}
 }

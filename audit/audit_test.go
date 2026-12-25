@@ -8,8 +8,6 @@ import (
 	"time"
 
 	"azugo.io/azugo"
-	"azugo.io/azugo/token"
-	"azugo.io/azugo/user"
 	"github.com/go-quicktest/qt"
 	"github.com/valyala/fasthttp"
 	"go.uber.org/zap"
@@ -111,7 +109,7 @@ func TestAuthValidatedNis2Audit(t *testing.T) {
 	rec := New(secevents.NewEmitter(sink), nil, nil, zap.NewNop())
 
 	withCtx(t, func(ctx *azugo.Context) {
-		rec.AuthValidated(ctx, "svc:authbyte-core", true, 200)
+		rec.AuthValidated(ctx, "svc:authbyte-core", "", true, 200)
 	})
 
 	ev := sink.last()
@@ -130,7 +128,7 @@ func TestAuthValidatedFailureIsWarning(t *testing.T) {
 	rec := New(secevents.NewEmitter(sink), nil, nil, zap.NewNop())
 
 	withCtx(t, func(ctx *azugo.Context) {
-		rec.AuthValidated(ctx, "svc:authbyte-core", false, 401)
+		rec.AuthValidated(ctx, "svc:authbyte-core", "", false, 401)
 	})
 
 	ev := sink.last()
@@ -174,7 +172,6 @@ func TestMiddlewareDispatch(t *testing.T) {
 	app := azugo.NewTestApp()
 	app.Use(rec.Middleware())
 	app.Post("/auth/login", func(ctx *azugo.Context) {
-		ctx.SetUser(user.New(map[string]token.ClaimStrings{"sub": {testIDCode()}}))
 		ctx.JSON(map[string]string{"idCode": testIDCode()})
 	})
 	app.Post("/sign/certificate", func(ctx *azugo.Context) {
