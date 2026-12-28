@@ -215,6 +215,8 @@ When access-audit is not configured, the security-telemetry stream still emits.
 
 Standard platform env (`SERVER_URLS`, `SERVICE_NAME`, `ENVIRONMENT`, `LOG_*`, `METRICS_ENABLED`, `OTEL_*`) comes from the shared base configuration. Secrets support the platform remote-secret / `*_FILE` convention (used for `AUDIT_CLIENT_SECRET` and `AUDIT_SUBJECT_PSEUDONYM_KEY`).
 
+`SECRET_FILE_WAIT` (default `30s`, `0` turns it off) is how long the start waits for a file named by a `<NAME>_FILE` variable that is missing or empty.
+
 **Inbound service auth (`go-authbyte`):**
 
 | Env var | Default | Meaning |

@@ -3,6 +3,28 @@
 Notable changes to this service, newest first, per release. This file is written for whoever
 runs the service or integrates against it.
 
+## v0.4.1
+
+### Security
+
+- **A refused request is no longer written into the log.** A request the server refuses before it is routed (a space in
+  its target, a header without a colon, a bad `Content-Length` and the like) was logged with its raw bytes: query,
+  referrer, `Cookie` and `Authorization` included. That text now reads `[REDACTED]`.
+  **What to do:** logs already written still hold it. Look for `error when reading request headers` and `contents:`,
+  remove those lines or restrict who reads them, and treat tokens and cookies found there as exposed.
+
+### Changed
+
+- **go-platform-kit v1.20.0** (was v1.18.0).
+- **The query of a request is no longer in the request log:** the access line and `url.full` carry the path alone, there
+  is no `url.query`, and the referrer keeps its origin and path only. A dashboard or a search that reads a query from the
+  request log finds nothing. Requests are handled as before, and traces are unchanged.
+- **The start waits for secret files that are not there yet.** Every file named by a `<NAME>_FILE` variable has to exist
+  and hold something before the configuration is read, for 30 seconds at most; `SECRET_FILE_WAIT` changes it and `0`
+  turns it off. The variables waited for are named on standard error. A file that never comes is read as not set, as
+  before, only half a minute later: a deployment that names `AUDIT_CLIENT_SECRET_FILE` and never writes it starts half a
+  minute later, without recording, as before. The `health` command never waits.
+
 ## v0.4.0
 
 ### Changed
