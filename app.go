@@ -82,6 +82,8 @@ func (a *App) init() error {
 		return err
 	}
 
+	a.RouterOptions().ErrorHandler = logRevocationFailures(codeVerdicts(a.RouterOptions().ErrorHandler))
+
 	// Inject an otel-instrumented transport for OCSP responder calls so they
 	// show as client spans (only used when WEBEID_OCSP_ENABLED=true). The library
 	// stays dependency-pure — it takes a stdlib RoundTripper.

@@ -3,6 +3,46 @@
 Notable changes to this service, newest first, per release. This file is written for whoever
 runs the service or integrates against it.
 
+## v0.5.0
+
+**Check before you deploy: the revocation check accepts fewer answers.** Your responder has to sign with the issuer's
+key or with a certificate carrying the `OCSPSigning` usage, and its address has to answer without a redirect. Your
+authorization server has to type its access tokens `at+jwt`.
+
+### Changed
+
+- **Refused now, accepted before**, as a failed revocation check (`502`):
+  - an answer about another serial number, or naming another issuer;
+  - a one-time value in the answer that is not the one sent;
+  - a signer certificate sent in the answer without the `OCSPSigning` usage, or outside its validity;
+  - an answer longer than 32 KiB;
+  - an HTTP redirect, which is no longer followed.
+  **What to do:** a responder that cannot return the one-time value as sent is listed in
+  `WEBEID_OCSP_NONCE_DISABLED_URLS`. The value is now sent as a DER `OCTET STRING` (RFC 9654).
+- **An answer with several entries, or from an issuer that sends its own certificate, is now read**, where it was
+  refused.
+- **An outcome of a card check carries its own code**, `err:webeid:<reason>` (`err:webeid:certificateNotTrusted`,
+  `err:webeid:ocspRequestFailed` and so on), where it carried the status's general one (`err:request:unauthorized`,
+  `err:upstream:unavailable`). A caller tells a refused card from a refused call by it. Statuses are as before.
+- **While no certificate is trusted yet, no card is judged**: `/auth/login`, `/auth/validate` and `/sign/certificate`
+  answer `503` `err:webeid:trustNotLoaded`, where they refused the card (`401`, or `422` for a signing certificate).
+  `/readyz` now says `ready: trust bundle is empty, no card can be checked`.
+- **Only access tokens typed `at+jwt` are taken from calling services**; any other type gets `401`. A signing key set
+  that cannot be fetched answers `503`, where it answered `401`.
+- **go-web-eid v0.20.0** (was v0.19.0), **go-authbyte v0.58.0** (was v0.54.0), **go-gdpr-audit v1.6.0** and
+  **go-sec-events v1.6.0** (both were v1.5.0).
+
+### Fixed
+
+- **The log says why a revocation check failed**: a line `certificate revocation check failed` with the reason in words
+  (a redirect, a certificate not made for the answer, another one-time value, no answer in time and so on). Before, it
+  said only that it failed. The library's own words follow in `error.cause`, cut to 512 bytes of printable text,
+  with every address cut to its scheme, host and path.
+- **Sign-in checks reach the responder through the service's traced transport**, as signing checks did.
+- **A second challenge no longer outlives the session cookie**, so a sign-in asked for late in its life finds it.
+- **An access record kept in `ACCESS_AUDIT_OUTBOX_DIR` is written through to disk** before it counts as taken, so a
+  power cut does not lose it.
+
 ## v0.4.1
 
 ### Security

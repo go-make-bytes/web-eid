@@ -37,6 +37,8 @@ func Init(a *webeid.App) error {
 	// the library handlers to emit NIS2-audit security events + GDPR-audit access
 	// records from each operation's outcome.
 	secured.Use(a.Audit().Middleware())
+	// Behind the audit wrapper, so that a check not made is recorded as failed.
+	secured.Use(r.requireTrust)
 	if err := a.WebEID().Bind(secured); err != nil {
 		return err
 	}

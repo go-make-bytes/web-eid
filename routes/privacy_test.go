@@ -188,7 +188,7 @@ func TestReadyzNamesAnEmptyTrustBundle(t *testing.T) {
 		return string(body)
 	}
 
-	qt.Check(t, qt.Equals(ready(), "ready: trust bundle is empty, every card is refused"))
+	qt.Check(t, qt.Equals(ready(), "ready: trust bundle is empty, no card can be checked"))
 
 	qt.Assert(t, qt.IsNil(os.WriteFile(filepath.Join(dir, "ca.pem"), newCard(t).caPEM, 0o600)))
 	_, err = a.WebEID().ReloadTrust()

@@ -23,7 +23,7 @@ func (r *router) readyz(ctx *azugo.Context) {
 		return
 	}
 	if r.WebEID().TrustedCount() == 0 {
-		ctx.Text("ready: trust bundle is empty, every card is refused")
+		ctx.Text("ready: trust bundle is empty, no card can be checked")
 		return
 	}
 	ctx.Text("ready")

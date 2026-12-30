@@ -51,7 +51,7 @@ Health probes are public; **every engine endpoint sits behind the inbound `go-au
 | Method + path | Purpose | Notes |
 |---|---|---|
 | `GET /healthz` | Liveness | Public; 200 whenever the process is up. Also the container health-check target (`/server health`) |
-| `GET /readyz` | Readiness | Public; 503 until the engine (trust material, validator, signer) built successfully at startup. While it trusts no certificate yet (trust-sync on, no sync succeeded) it still answers 200, with the body `ready: trust bundle is empty, every card is refused` |
+| `GET /readyz` | Readiness | Public; 503 until the engine (trust material, validator, signer) built successfully at startup. While it trusts no certificate yet (trust-sync on, no sync succeeded) it still answers 200, with the body `ready: trust bundle is empty, no card can be checked`, and `/auth/login`, `/auth/validate` and `/sign/certificate` answer `503` `err:webeid:trustNotLoaded` |
 | `GET /auth/challenge` | Issue a challenge nonce | Establishes a `Secure` `HttpOnly` `SameSite=Strict` pre-auth cookie; the nonce is bound to that browser session |
 | `POST /auth/login` | Validate the authentication token (cookie-session nonce) | Consumes the stored nonce **once** (get-and-remove), validates the token, returns the validated subject (or a signed assertion when an issuer is configured) |
 | `POST /auth/validate` | **Stateless** authentication-token validation | Nonce is supplied in the request body by the caller (no cookie session) — the server-to-server shape the Auth Service uses; multi-instance-safe |
@@ -66,7 +66,7 @@ The `/auth/challenge` and `/auth/login` pair is the cookie-session flow; `/auth/
 
 ## Architecture
 
-One application object (`App` in [`app.go`](app.go)) wires every dependency at startup via `New()` and **fails closed** on any misconfiguration — unreadable trust material, an invalid engine config, or (when access-audit is enabled) a missing pseudonym key all stop the process from starting. One deliberate exception: with trust-sync configured, an **empty or missing** trust directory is a valid starting state (a first boot on a fresh volume) — the engine starts with an empty trusted set (every validation is refused), and the first successful sync fills and applies it (retried until it succeeds, after 1 s and doubling to 1 min); without trust-sync the default stays fail-at-start so a misconfigured path is caught at boot. All cross-cutting concerns — structured logging, correlation, tracing, metrics — are installed once by `go-platform-kit`'s `platform.Setup`; the service never wires telemetry itself.
+One application object (`App` in [`app.go`](app.go)) wires every dependency at startup via `New()` and **fails closed** on any misconfiguration — unreadable trust material, an invalid engine config, or (when access-audit is enabled) a missing pseudonym key all stop the process from starting. One deliberate exception: with trust-sync configured, an **empty or missing** trust directory is a valid starting state (a first boot on a fresh volume) — the engine starts with an empty trusted set (no card is judged: the checks answer `503`), and the first successful sync fills and applies it (retried until it succeeds, after 1 s and doubling to 1 min); without trust-sync the default stays fail-at-start so a misconfigured path is caught at boot. All cross-cutting concerns — structured logging, correlation, tracing, metrics — are installed once by `go-platform-kit`'s `platform.Setup`; the service never wires telemetry itself.
 
 ```mermaid
 flowchart TB
@@ -198,6 +198,8 @@ Trusted-CA material is the other piece of on-disk state: a directory (`WEBEID_TR
 
 OCSP checking is defence-hardened: revocation freshness is bounded (`thisUpdate`/`nextUpdate` against an allowed clock skew and a maximum age), a random OCSP nonce is sent to responders that support it and matched on the response, and an **SSRF allowlist** (`WEBEID_OCSP_ALLOWED_RESPONDERS`) can restrict which AIA-derived responder URLs the checker will contact — the responder URL otherwise comes from the user-supplied certificate.
 
+A revocation check passes only on an answer that is about this certificate and its issuer, is no longer than 32 KiB, comes without a redirect, and is signed by the issuer itself or by a certificate the issuer made for OCSP signing and that is valid now. Anything else refuses the sign-in or signing (`502`, "certificate revocation check failed"), and the log line `certificate revocation check failed` says why in `reason`, with the library's own words in `error.cause` (at most 512 bytes; addresses without their query). Every outcome of a card check carries the code `err:webeid:<reason>`; an answer with another code (the service token refused, a request that does not read) says nothing about the card.
+
 ---
 
 ## Audit
@@ -264,9 +266,9 @@ Standard platform env (`SERVER_URLS`, `SERVICE_NAME`, `ENVIRONMENT`, `LOG_*`, `M
 | `WEBEID_NONCE_TTL` | `5m` | Challenge-nonce lifetime |
 | `WEBEID_OCSP_ENABLED` | `true` | Toggle OCSP revocation checking |
 | `WEBEID_OCSP_REQUEST_TIMEOUT` | `5s` | Per-request OCSP timeout |
-| `WEBEID_OCSP_ALLOWED_RESPONDERS` | — | SSRF allowlist of OCSP responder hosts/URLs (recommended in production) |
+| `WEBEID_OCSP_ALLOWED_RESPONDERS` | — | SSRF allowlist of responder hosts/URLs taken from certificates, comma-separated (recommended in production) |
 | `WEBEID_DESIGNATED_OCSP_URL` | — | Optional designated-responder URL, overriding the certificate's AIA responder |
-| `WEBEID_OCSP_NONCE_DISABLED_URLS` | — | Responder URLs that don't support the OCSP nonce extension |
+| `WEBEID_OCSP_NONCE_DISABLED_URLS` | — | Responder URLs, exactly as the certificates name them and comma-separated, that do not return the OCSP nonce as it was sent; none is sent to them. Not read for `WEBEID_DESIGNATED_OCSP_URL` |
 | `WEBEID_SESSION_COOKIE_NAME` | `WEBEID_SESSION` | Pre-auth session cookie name |
 | `WEBEID_SIGNING_HASH_PREFERENCE` | `SHA-256,SHA-384,SHA-512` | Ordered hash-function preference for algorithm negotiation |
 | `WEBEID_SIGNING_ACCEPTED_POLICY_OIDS` | — | QSCD/QES acceptance gate — the signing certificate must assert at least one (e.g. LVRTC card-product policies, or the generic ETSI QCP-n-qscd `0.4.0.194112.1.2`) |
