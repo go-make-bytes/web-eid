@@ -5,16 +5,17 @@ go 1.27.5
 require (
 	azugo.io/azugo v0.53.2
 	azugo.io/core v0.52.3
-	github.com/gmb-lib/go-authbyte v0.54.0
-	github.com/gmb-lib/go-gdpr-audit v1.5.0
+	github.com/gmb-lib/go-authbyte v0.58.0
+	github.com/gmb-lib/go-gdpr-audit v1.6.0
 	github.com/gmb-lib/go-platform-kit v1.20.0
-	github.com/gmb-lib/go-sec-events v1.5.0
-	github.com/gmb-lib/go-web-eid v0.19.0
+	github.com/gmb-lib/go-sec-events v1.6.0
+	github.com/gmb-lib/go-web-eid v0.20.0
 	github.com/go-quicktest/qt v1.102.0
 	github.com/spf13/cobra v1.10.2
 	github.com/spf13/viper v1.21.0
 	github.com/valyala/fasthttp v1.84.0
 	go.uber.org/zap v1.28.0
+	golang.org/x/crypto v0.62.0
 )
 
 require (
@@ -85,7 +86,6 @@ require (
 	go.uber.org/atomic v1.12.0 // indirect
 	go.uber.org/multierr v1.11.0 // indirect
 	go.yaml.in/yaml/v3 v3.0.6 // indirect
-	golang.org/x/crypto v0.62.0 // indirect
 	golang.org/x/net v0.65.0 // indirect
 	golang.org/x/sys v0.51.0 // indirect
 	golang.org/x/text v0.45.0 // indirect
